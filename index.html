@@ -27,12 +27,13 @@ h2{font-size:clamp(20px,3vw,26px);line-height:1.55;margin:16px 0 22px} .options{
 .legend{font-size:12px;color:var(--muted);margin-top:12px}.stat{display:flex;justify-content:space-between;border-top:1px solid var(--line);padding:10px 0;font-size:14px}.stat b{font-variant-numeric:tabular-nums}
 a{color:var(--accent)}.foot{margin-top:18px;font-size:12px;color:var(--muted)}.score{font-size:52px;font-weight:800;line-height:1.15;color:var(--accent)}.review{border-top:1px solid var(--line);padding:14px 0}.review p{margin:4px 0}.hidden{display:none!important}
 @media(max-width:720px){.layout{grid-template-columns:1fr}.side{order:2}.grid{grid-template-columns:repeat(5,1fr)}.num{aspect-ratio:auto;padding:6px}.wrap{padding:18px 14px 36px}}
+details summary{cursor:pointer;font-weight:700}#historyList details{padding:10px 0;border-top:1px solid var(--line)}
 </style>
 </head>
 <body>
 <main class="wrap">
 <header class="mast"><div><div class="eyebrow">行政法 · 期末複習</div><h1>國考隨機練習</h1><div class="sub">行政組織法與公務員法</div></div><span class="pill">隨機練習</span></header>
-<div class="toolbar"><label for="scope" class="muted">抽題範圍</label><select id="scope"><option value="all">全部考點</option><option value="org">行政組織法</option><option value="person">公務員法</option></select><button class="secondary" id="restart">重新抽題</button><span id="bankCount" class="muted"></span></div>
+<div class="toolbar"><label for="scope" class="muted">抽題範圍</label><select id="scope"><option value="all">全部考點</option><option value="org">行政組織法</option><option value="person">公務員法</option></select><button class="secondary" id="restart">重新抽題</button><button class="secondary" id="resetSeen">重設出題循環</button><span id="bankCount" class="muted"></span></div><p class="muted" id="storageNote"></p>
 <div class="layout">
 <section class="card" id="questionCard" aria-live="polite">
 <div class="meta"><span class="tag" id="topic"></span><span class="muted" id="origin"></span></div>
@@ -45,6 +46,7 @@ a{color:var(--accent)}.foot{margin-top:18px;font-size:12px;color:var(--muted)}.s
 <section class="card hidden" id="resultCard"><div class="eyebrow">本輪結果</div><h2>練習完成</h2><div class="score" id="score"></div><p class="muted" id="summary"></p><div class="actions"><button class="primary" id="again">再玩一輪</button><button class="secondary" id="retry">重練錯題</button></div><h3>作答回顧</h3><div id="review"></div></section>
 <aside class="card side"><h3>題目導覽</h3><div class="grid" id="nav"></div><div class="legend">綠色已答對　紅色答錯<br>外框為目前題目</div><div style="margin-top:16px"><div class="stat"><span>已作答</span><b id="answered">0 / 25</b></div><div class="stat"><span>答對</span><b id="right">0</b></div><div class="stat"><span>答錯</span><b id="wrong">0</b></div></div><button class="secondary" id="finish" style="width:100%;margin-top:10px">查看本輪結果</button></aside>
 </div>
+<details class="card" style="margin-top:18px"><summary>歷次成績 <span id="historyCount"></span></summary><div id="historyList" class="review"></div></details>
 <div class="foot">高普考、地方特考與身障特考保留原題與原選項順序，答案依考選部公告清冊。課堂小考為整理題，選項每輪重新排列。可用鍵盤 1～4 或 A～D 作答，Enter 前往下一題。歷史考題須留意法規修正。</div>
 </main>
 <script>
@@ -73,56 +75,122 @@ const pages={
  '保障':'公務員法（二）第 21～31 頁'
 };
 const $=id=>document.getElementById(id);
+const STORAGE='administrative-law-quiz-v1';
+const keyOf=q=>q[0]+':'+q[1];
+const byId=new Map(BANK.map(q=>[keyOf(q),q]));
+let round=[],answers=[],index=0,finished=false,wrongPool=[],seen=new Set(),records=[],roundId='',storageOK=true;
 function shuffle(items){const a=items.slice();for(let i=a.length-1;i>0;i--){const j=Math.floor(Math.random()*(i+1));[a[i],a[j]]=[a[j],a[i]]}return a}
-let round=[],answers=[],index=0,finished=false,wrongPool=[];
-function selected(){let s=$('scope').value;return BANK.filter(q=>s==='all'||(s==='org'?['組織','地方','管轄','公物'].includes(q[2]):['公務員','責任','保障'].includes(q[2])))}
-function start(pool=selected()){
- const n=Math.min(25,pool.length);
- round=shuffle(pool).slice(0,n).map(q=>({...{source:q[0],no:q[1],topic:q[2],stem:q[3],reason:q[6]},options:q[7]?q[7].slice():shuffle([q[4],...q[5]]),correct:q[4]}));
- answers=Array(n).fill(null);index=0;finished=false;$('questionCard').classList.remove('hidden');$('resultCard').classList.add('hidden');render();
+function selected(){const s=$('scope').value;return BANK.filter(q=>s==='all'||(s==='org'?['組織','地方','管轄','公物'].includes(q[2]):['公務員','責任','保障'].includes(q[2])))}
+function makeQuestion(q,order){return {id:keyOf(q),source:q[0],no:q[1],topic:q[2],stem:q[3],reason:q[6],options:order||(q[7]?q[7].slice():shuffle([q[4],...q[5]])),correct:q[4]}}
+function draw(pool,n){
+ const unseen=shuffle(pool.filter(q=>!seen.has(keyOf(q))));
+ let chosen=unseen.slice(0,n);
+ if(chosen.length<n){
+  const chosenIds=new Set(chosen.map(keyOf));
+  const rest=shuffle(pool.filter(q=>!chosenIds.has(keyOf(q))));
+  // The next cycle begins after the remaining unseen questions are drawn.
+  for(const q of pool)seen.delete(keyOf(q));
+  chosen.push(...rest.slice(0,n-chosen.length));
+ }
+ for(const q of chosen)seen.add(keyOf(q));
+ return shuffle(chosen);
 }
-function origin(q){if(q.source[0]==='Q')return '第 '+q.source.slice(1)+' 次小考 · 第 '+q.no+' 題';const labels={"L110": "地方特考四等", "L111": "地方特考四等", "L112": "地方特考四等", "L113": "地方特考四等", "L115": "地方特考四等", "D114": "身障特考四等"};const label=labels[q.source]||(q.source[0]==='H'?'高考三級':'普考');return q.source.slice(1)+' 年 '+label+' 第 '+q.no+' 題 · 原題'}
+function save(){
+ try{
+  localStorage.setItem(STORAGE,JSON.stringify({version:1,scope:$('scope').value,seen:[...seen],records,roundId,index,finished,answers,round:round.map(q=>({id:q.id,options:q.options}))}));
+  storageOK=true;
+ }catch(e){storageOK=false}
+ $('storageNote').textContent=storageOK?'進度與出題紀錄會儲存在此瀏覽器。':'瀏覽器無法儲存進度，關閉或重新整理後可能遺失。';
+}
+function restore(){
+ try{
+  const raw=localStorage.getItem(STORAGE);if(!raw)return false;
+  const s=JSON.parse(raw);if(s.version!==1)return false;
+  seen=new Set((Array.isArray(s.seen)?s.seen:[]).filter(id=>byId.has(id)));
+  records=(Array.isArray(s.records)?s.records:[]).filter(h=>h&&typeof h.id==='string'&&Array.isArray(h.items));
+  if(['all','org','person'].includes(s.scope))$('scope').value=s.scope;
+  if(!Array.isArray(s.round)||!s.round.length||s.round.length>25||!Array.isArray(s.answers)||s.answers.length!==s.round.length)return false;
+  const rebuilt=s.round.map(item=>{
+   const q=byId.get(item.id);if(!q||!Array.isArray(item.options)||item.options.length!==4)return null;
+   const valid=new Set([q[4],...q[5]]);if(new Set(item.options).size!==4||!item.options.every(o=>valid.has(o)))return null;
+   return makeQuestion(q,item.options.slice());
+  });
+  if(rebuilt.some(q=>!q)||new Set(rebuilt.map(q=>q.id)).size!==rebuilt.length)return false;
+  if(!s.answers.every((a,i)=>a===null||rebuilt[i].options.includes(a)))return false;
+  round=rebuilt;answers=s.answers;index=Number.isInteger(s.index)&&s.index>=0&&s.index<round.length?s.index:0;
+  roundId=typeof s.roundId==='string'?s.roundId:String(Date.now());finished=!!s.finished;
+  return true;
+ }catch(e){return false}
+}
+function start(pool=selected(),retry=false){
+ const n=Math.min(25,pool.length);if(!n)return;
+ const chosen=retry?shuffle(pool).slice(0,n):draw(pool,n);
+ round=chosen.map(q=>makeQuestion(q));answers=Array(n).fill(null);index=0;finished=false;
+ roundId=Date.now()+'-'+Math.random().toString(36).slice(2);
+ $('questionCard').classList.remove('hidden');$('resultCard').classList.add('hidden');render();
+}
+function origin(q){if(q.source[0]==='Q')return '第 '+q.source.slice(1)+' 次小考 · 第 '+q.no+' 題';const labels={L110:'地方特考四等',L111:'地方特考四等',L112:'地方特考四等',L113:'地方特考四等',L115:'地方特考四等',D114:'身障特考四等'};const label=labels[q.source]||(q.source[0]==='H'?'高考三級':'普考');return q.source.slice(1)+' 年 '+label+' 第 '+q.no+' 題 · 原題'}
+function count(){const pool=selected(),n=pool.length,used=pool.filter(q=>seen.has(keyOf(q))).length;$('bankCount').textContent='題庫 '+n+' 題 · 本循環已出 '+used+' 題 · 尚有 '+(n-used)+' 題'}
+function showHistory(){
+ const box=$('historyList');box.replaceChildren();$('historyCount').textContent='（'+records.length+' 輪）';
+ if(!records.length){box.textContent='完成一輪後會在此顯示成績。';return}
+ for(const h of records.slice().reverse()){
+  const d=document.createElement('details'),summary=document.createElement('summary');
+  const date=new Date(h.date);summary.textContent=(Number.isNaN(date.getTime())?'練習紀錄':date.toLocaleString('zh-TW'))+' · '+h.right+' / '+h.total+' 題答對';d.append(summary);
+  for(const item of h.items){const q=byId.get(item.id);if(!q)continue;const p=document.createElement('p');p.className='muted';p.textContent=(item.answer===null?'未答':item.answer===q[4]?'答對':'答錯')+' · '+q[3]+'　正解：'+q[4]+(item.answer===null?'':'　作答：'+item.answer);d.append(p)}
+  box.append(d);
+ }
+}
 function render(){
  const q=round[index];if(!q)return;
  const n=round.length,done=answers.filter(a=>a!==null).length,right=answers.filter((a,i)=>a===round[i].correct).length;
- $('topic').textContent=q.topic;$('origin').textContent=origin(q);
- $('position').textContent='第 '+(index+1)+' / '+n+' 題';
- $('bar').style.width=(done/n*100)+'%';$('stem').textContent=q.stem;
- $('options').replaceChildren();
+ $('topic').textContent=q.topic;$('origin').textContent=origin(q);$('position').textContent='第 '+(index+1)+' / '+n+' 題';
+ $('bar').style.width=(done/n*100)+'%';$('stem').textContent=q.stem;$('options').replaceChildren();
  q.options.forEach((opt,i)=>{
   const b=document.createElement('button');b.className='option';b.disabled=answers[index]!==null;
   if(answers[index]!==null&&opt===q.correct)b.classList.add('correct');
   if(answers[index]===opt){b.classList.add('chosen');if(opt!==q.correct)b.classList.add('wrong')}
   const l=document.createElement('span');l.className='letter';l.textContent='ABCD'[i];
-  const t=document.createElement('span');t.textContent=opt;b.append(l,t);b.onclick=()=>answer(opt);$('options').append(b)
+  const t=document.createElement('span');t.textContent=opt;b.append(l,t);b.onclick=()=>answer(opt);$('options').append(b);
  });
  const f=$('feedback');f.classList.toggle('hidden',answers[index]===null);
  if(answers[index]!==null){const ok=answers[index]===q.correct;f.classList.toggle('bad',!ok);f.textContent=(ok?'答對了。':'答錯了。正解為 '+('ABCD'[q.options.indexOf(q.correct)])+'，'+q.correct+'。')+' '+q.reason}
  const ref=$('reference');ref.replaceChildren();if(q.source[0]==='Q'){
- const page=(Number(q.source.slice(1))-7)*2+(q.no>5?2:1);
- ref.textContent='行政法小考.pdf 第 '+page+' 頁 · 答案依批改與題意整理';}
- else {const a=document.createElement('a');a.href='https://wwwq.moex.gov.tw/exam/wHandExamQandA_File.ashx?'+sources[q.source];a.target='_blank';a.rel='noopener';a.textContent='考選部原卷';const key=document.createElement('a');key.href='https://wwwq.moex.gov.tw/exam/wHandExamQandA_File.ashx?code='+new URLSearchParams(sources[q.source]).get('code')+'&t=A';key.target='_blank';key.rel='noopener';key.textContent='考選部答案清冊';ref.append(a,document.createTextNode('　·　'),key,document.createTextNode('　·　講義參考：'+pages[q.topic]));}
+  const page=(Number(q.source.slice(1))-7)*2+(q.no>5?2:1);ref.textContent='行政法小考.pdf 第 '+page+' 頁 · 答案依批改與題意整理';
+ }else{
+  const a=document.createElement('a');a.href='https://wwwq.moex.gov.tw/exam/wHandExamQandA_File.ashx?'+sources[q.source];a.target='_blank';a.rel='noopener';a.textContent='考選部原卷';
+  const k=document.createElement('a');k.href='https://wwwq.moex.gov.tw/exam/wHandExamQandA_File.ashx?code='+new URLSearchParams(sources[q.source]).get('code')+'&t=A';k.target='_blank';k.rel='noopener';k.textContent='考選部答案清冊';
+  ref.append(a,document.createTextNode('　·　'),k,document.createTextNode('　·　講義參考：'+pages[q.topic]));
+ }
  $('prev').disabled=index===0;$('next').textContent=index===n-1?'查看結果':'下一題';$('next').disabled=answers[index]===null;
  $('answered').textContent=done+' / '+n;$('right').textContent=right;$('wrong').textContent=done-right;
- $('nav').replaceChildren();round.forEach((item,i)=>{const b=document.createElement('button');b.className='num';b.textContent=i+1;b.setAttribute('aria-label','第 '+(i+1)+' 題');if(answers[i]!==null)b.classList.add(answers[i]===item.correct?'done':'bad');if(i===index&&!finished)b.classList.add('active');b.onclick=()=>{index=i;if(finished){finished=false;$('questionCard').classList.remove('hidden');$('resultCard').classList.add('hidden')}render()};$('nav').append(b)});
+ $('nav').replaceChildren();round.forEach((item,i)=>{
+  const b=document.createElement('button');b.className='num';b.textContent=i+1;b.setAttribute('aria-label','第 '+(i+1)+' 題');
+  if(answers[i]!==null)b.classList.add(answers[i]===item.correct?'done':'bad');if(i===index&&!finished)b.classList.add('active');
+  b.onclick=()=>{index=i;if(finished){finished=false;$('questionCard').classList.remove('hidden');$('resultCard').classList.add('hidden')}render()};$('nav').append(b);
+ });
+ count();save();
 }
 function answer(opt){if(finished||answers[index]!==null)return;answers[index]=opt;render()}
-function result(){
- if(answers.some(a=>a===null)){const remaining=answers.filter(a=>a===null).length;if(!confirm('還有 '+remaining+' 題未作答。確定結束本輪？'))return}
- finished=true;let right=answers.filter((a,i)=>a===round[i].correct).length,blank=answers.filter(a=>a===null).length;
- wrongPool=round.filter((q,i)=>answers[i]!==null&&answers[i]!==q.correct).map(q=>BANK.find(b=>b[0]===q.source&&b[1]===q.no));
+function result(restoring=false){
+ if(!restoring&&answers.some(a=>a===null)){const remaining=answers.filter(a=>a===null).length;if(!confirm('還有 '+remaining+' 題未作答。確定結束本輪？'))return}
+ finished=true;const right=answers.filter((a,i)=>a===round[i].correct).length,blank=answers.filter(a=>a===null).length;
+ wrongPool=round.filter((q,i)=>answers[i]!==null&&answers[i]!==q.correct).map(q=>byId.get(q.id));
+ if(!restoring){const entry={id:roundId,date:new Date().toISOString(),right,total:round.length,items:round.map((q,i)=>({id:q.id,answer:answers[i]}))};const at=records.findIndex(h=>h.id===roundId);if(at>=0)records[at]=entry;else records.push(entry)}
  $('questionCard').classList.add('hidden');$('resultCard').classList.remove('hidden');$('score').textContent=Math.round(right/round.length*100)+' 分';
- $('summary').textContent='答對 '+right+' 題，答錯 '+wrongPool.length+' 題，未答 '+blank+' 題。';
- $('retry').disabled=!wrongPool.length;$('review').replaceChildren();
- round.forEach((q,i)=>{const d=document.createElement('div');d.className='review';const h=document.createElement('strong');h.textContent=(i+1)+'. '+(answers[i]===null?'未答':answers[i]===q.correct?'答對':'答錯')+' · '+origin(q);const p=document.createElement('p');p.textContent=q.stem;const e=document.createElement('p');e.className='muted';e.textContent='正解：'+q.correct+'。'+q.reason;d.append(h,p,e);$('review').append(d)});render();window.scrollTo({top:0,behavior:'smooth'});
+ $('summary').textContent='答對 '+right+' 題，答錯 '+wrongPool.length+' 題，未答 '+blank+' 題。';$('retry').disabled=!wrongPool.length;$('review').replaceChildren();
+ round.forEach((q,i)=>{const d=document.createElement('div');d.className='review';const h=document.createElement('strong');h.textContent=(i+1)+'. '+(answers[i]===null?'未答':answers[i]===q.correct?'答對':'答錯')+' · '+origin(q);const p=document.createElement('p');p.textContent=q.stem;const e=document.createElement('p');e.className='muted';e.textContent='正解：'+q.correct+'。'+q.reason;d.append(h,p,e);$('review').append(d)});
+ showHistory();render();if(!restoring)window.scrollTo({top:0,behavior:'smooth'});
 }
 function next(){if(finished||answers[index]===null)return;if(index===round.length-1)result();else{index++;render()}}
-function restart(){if(answers.some(a=>a!==null)&&!finished&&!confirm('重新抽題會清除本輪作答，確定繼續？'))return;start()}
-function count(){let n=selected().length;$('bankCount').textContent='題庫 '+n+' 題'+(n<25?' · 本輪全出':' · 每輪抽 25 題')}
-let currentScope=$('scope').value;
-$('restart').onclick=restart;$('scope').onchange=()=>{if(answers.some(a=>a!==null)&&!finished&&!confirm('切換範圍會清除本輪作答，確定繼續？')){$('scope').value=currentScope;return}currentScope=$('scope').value;count();start()};$('prev').onclick=()=>{if(index>0){index--;render()}};$('next').onclick=next;$('finish').onclick=result;$('again').onclick=()=>start();$('retry').onclick=()=>start(wrongPool);
-document.addEventListener('keydown',e=>{if(finished||['SELECT','BUTTON'].includes(e.target.tagName)&&e.key==='Enter')return;let k=e.key.toUpperCase(),i='ABCD'.indexOf(k);if('1234'.includes(k)&&k.length===1)i=Number(k)-1;if(i>=0&&i<4){e.preventDefault();answer(round[index].options[i])}else if(k==='ENTER'){e.preventDefault();next()}});
-count();start();
+function restart(){if(answers.some(a=>a!==null)&&!finished&&!confirm('重新抽題會結束目前這輪作答，確定繼續？'))return;start()}
+const restored=restore();let currentScope=$('scope').value;
+$('restart').onclick=restart;$('scope').onchange=()=>{if(answers.some(a=>a!==null)&&!finished&&!confirm('切換範圍會結束目前這輪作答，確定繼續？')){$('scope').value=currentScope;return}currentScope=$('scope').value;start()};
+$('prev').onclick=()=>{if(index>0){index--;render()}};$('next').onclick=next;$('finish').onclick=()=>result();$('again').onclick=()=>start();$('retry').onclick=()=>start(wrongPool,true);
+$('resetSeen').onclick=()=>{if(!confirm('重設出題循環？目前作答與成績紀錄會保留。'))return;seen=new Set(round.map(q=>q.id));count();save()};
+document.addEventListener('keydown',e=>{if(finished||['SELECT','BUTTON'].includes(e.target.tagName)&&e.key==='Enter')return;const k=e.key.toUpperCase();let i='ABCD'.indexOf(k);if('1234'.includes(k)&&k.length===1)i=Number(k)-1;if(i>=0&&i<4){e.preventDefault();answer(round[index].options[i])}else if(k==='ENTER'){e.preventDefault();next()}});
+showHistory();if(restored){if(finished)result(true);else render()}else start();
+
 </script>
 </body>
 </html>
